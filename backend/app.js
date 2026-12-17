@@ -37,12 +37,30 @@ const readerPool = mysql.createPool({
 });
 
 // 3. Amazon ElastiCache (Valkey / Redis)
-const redis = new Redis({
-  host: process.env.REDIS_HOST,
-  port: Number(process.env.REDIS_PORT) || 6379,
-  tls: {},
-  retryStrategy: (times) => Math.min(times * 100, 3000)
-});
+// Cluster mode enabled (endpoint "clustercfg.*") bắt buộc dùng Redis.Cluster,
+// còn cluster mode disabled / Serverless dùng client node đơn.
+// Có thể ép chế độ bằng REDIS_CLUSTER=true|false trong .env.
+const REDIS_HOST = process.env.REDIS_HOST;
+const REDIS_PORT = Number(process.env.REDIS_PORT) || 6379;
+const REDIS_CLUSTER = process.env.REDIS_CLUSTER
+  ? process.env.REDIS_CLUSTER === 'true'
+  : String(REDIS_HOST).startsWith('clustercfg.');
+
+const redis = REDIS_CLUSTER
+  ? new Redis.Cluster([{ host: REDIS_HOST, port: REDIS_PORT }], {
+      // Giữ nguyên hostname để chứng chỉ TLS của ElastiCache khớp
+      dnsLookup: (address, callback) => callback(null, address),
+      redisOptions: { tls: {} },
+      clusterRetryStrategy: (times) => Math.min(times * 100, 3000)
+    })
+  : new Redis({
+      host: REDIS_HOST,
+      port: REDIS_PORT,
+      tls: {},
+      retryStrategy: (times) => Math.min(times * 100, 3000)
+    });
+
+console.log(`ElastiCache mode: ${REDIS_CLUSTER ? 'cluster' : 'single-node'} (${REDIS_HOST}:${REDIS_PORT})`);
 
 redis.on('connect', () => console.log('Connected to Amazon ElastiCache'));
 redis.on('error', (err) => console.error('ElastiCache Error:', err.message));
