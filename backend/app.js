@@ -50,8 +50,10 @@ const redis = REDIS_CLUSTER
   ? new Redis.Cluster([{ host: REDIS_HOST, port: REDIS_PORT }], {
       // Giữ nguyên hostname để chứng chỉ TLS của ElastiCache khớp
       dnsLookup: (address, callback) => callback(null, address),
-      redisOptions: { tls: {} },
-      clusterRetryStrategy: (times) => Math.min(times * 100, 3000)
+      redisOptions: { tls: {}, connectTimeout: 5000 },
+      clusterRetryStrategy: (times) => Math.min(times * 100, 3000),
+      // Không xếp hàng lệnh khi cluster chưa sẵn sàng -> báo lỗi ngay thay vì treo tới khi ALB trả 504
+      enableOfflineQueue: false
     })
   : new Redis({
       host: REDIS_HOST,
