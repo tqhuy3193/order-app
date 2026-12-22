@@ -48,12 +48,17 @@ const REDIS_CLUSTER = process.env.REDIS_CLUSTER
 
 const redis = REDIS_CLUSTER
   ? new Redis.Cluster([{ host: REDIS_HOST, port: REDIS_PORT }], {
-      // Giữ nguyên hostname để chứng chỉ TLS của ElastiCache khớp
+      // Giữ nguyên hostname thay vì tự resolve ra IP
       dnsLookup: (address, callback) => callback(null, address),
-      redisOptions: { tls: {}, connectTimeout: 5000 },
-      clusterRetryStrategy: (times) => Math.min(times * 100, 3000),
-      // Không xếp hàng lệnh khi cluster chưa sẵn sàng -> báo lỗi ngay thay vì treo tới khi ALB trả 504
-      enableOfflineQueue: false
+      redisOptions: {
+        // Cluster trả danh sách node bằng IP; ép kiểm tra chứng chỉ theo tên endpoint
+        // (chứng chỉ wildcard *.<cluster>.xxx.cache.amazonaws.com) để TLS không lỗi "does not match altnames"
+        tls: { servername: REDIS_HOST },
+        connectTimeout: 5000
+      },
+      // Mặc định 1000ms, hay không đủ cho bắt tay TLS -> "Failed to refresh slots cache" -> cluster không bao giờ ready
+      slotsRefreshTimeout: 5000,
+      clusterRetryStrategy: (times) => Math.min(times * 100, 3000)
     })
   : new Redis({
       host: REDIS_HOST,
@@ -71,6 +76,20 @@ if (REDIS_CLUSTER) {
   // Lỗi chi tiết của từng node (TLS, timeout, DNS...); sự kiện 'error' chung chỉ báo "Failed to refresh slots cache"
   redis.on('node error', (err, node) => console.error(`ElastiCache node error [${node}]:`, err.message));
 }
+
+// Giới hạn thời gian chờ mỗi lệnh cache: khi cache chưa sẵn sàng, lệnh nằm trong hàng đợi
+// nên cần cắt sớm để trả lỗi rõ ràng thay vì treo tới khi ALB trả 504
+const REDIS_COMMAND_TIMEOUT_MS = 3000;
+const withCacheTimeout = (promise) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`ElastiCache timeout sau ${REDIS_COMMAND_TIMEOUT_MS}ms (status: ${redis.status})`)),
+        REDIS_COMMAND_TIMEOUT_MS
+      )
+    )
+  ]);
 
 // ==========================================
 // API 1: Health Check cho ALB Target Group
@@ -90,7 +109,7 @@ app.get('/products', async (req, res) => {
   const startTime = Date.now();
   try {
     // Bước 1: Kiểm tra ElastiCache trước
-    const cachedData = await redis.get(CACHE_KEY);
+    const cachedData = await withCacheTimeout(redis.get(CACHE_KEY));
     if (cachedData) {
       return res.json({
         source: 'ElastiCache (Cache Hit)',
@@ -106,7 +125,7 @@ app.get('/products', async (req, res) => {
     );
 
     // Bước 3: Lưu kết quả vào ElastiCache kèm TTL
-    await redis.set(CACHE_KEY, JSON.stringify(rows), 'EX', CACHE_TTL);
+    await withCacheTimeout(redis.set(CACHE_KEY, JSON.stringify(rows), 'EX', CACHE_TTL));
 
     res.json({
       source: 'Aurora Reader (Cache Miss)',
@@ -154,7 +173,7 @@ app.post('/orders', async (req, res) => {
     await conn.commit();
 
     // Xóa Cache cũ để lần đọc tiếp theo lấy tồn kho mới nhất
-    await redis.del(CACHE_KEY);
+    await withCacheTimeout(redis.del(CACHE_KEY));
 
     res.status(201).json({
       message: 'Order created successfully',
