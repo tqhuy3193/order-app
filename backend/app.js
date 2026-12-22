@@ -66,6 +66,11 @@ console.log(`ElastiCache mode: ${REDIS_CLUSTER ? 'cluster' : 'single-node'} (${R
 
 redis.on('connect', () => console.log('Connected to Amazon ElastiCache'));
 redis.on('error', (err) => console.error('ElastiCache Error:', err.message));
+redis.on('ready', () => console.log('ElastiCache ready'));
+if (REDIS_CLUSTER) {
+  // Lỗi chi tiết của từng node (TLS, timeout, DNS...); sự kiện 'error' chung chỉ báo "Failed to refresh slots cache"
+  redis.on('node error', (err, node) => console.error(`ElastiCache node error [${node}]:`, err.message));
+}
 
 // ==========================================
 // API 1: Health Check cho ALB Target Group
@@ -111,7 +116,7 @@ app.get('/products', async (req, res) => {
     });
   } catch (err) {
     console.error('GET /products error:', err);
-    res.status(500).json({ error: 'Database or Cache error', detail: err.message });
+    res.status(500).json({ error: 'Database or Cache error', detail: err.message, instance: os.hostname() });
   }
 });
 
@@ -162,7 +167,7 @@ app.post('/orders', async (req, res) => {
       await conn.rollback().catch(() => {});
     }
     console.error('POST /orders error:', err);
-    res.status(500).json({ error: 'Order failed', detail: err.message });
+    res.status(500).json({ error: 'Order failed', detail: err.message, instance: os.hostname() });
   } finally {
     if (conn) conn.release();
   }
